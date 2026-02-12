@@ -24,21 +24,21 @@ services:
       retries: 5
 
   activemq:
-    image: apache/activemq-artemis:latest
+    image: rmohr/activemq:latest
     container_name: flarelight-activemq
     restart: unless-stopped
     ports:
       - "61616:61616"
       - "8161:8161"
     environment:
-      ARTEMIS_USER: ${ACTIVEMQ_USER}
-      ARTEMIS_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      ACTIVEMQ_USERNAME: ${ACTIVEMQ_USER}
+      ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
     volumes:
-      - ./volumes/activemq-data:/var/lib/artemis-instance
+      - ./volumes/activemq-data:/opt/activemq/data
     networks:
       - flarelight-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8161/console"]
+      test: ["CMD-SHELL", "timeout 5 bash -c '</dev/tcp/localhost/61616'"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -52,7 +52,7 @@ services:
       - "8082:80"
     environment:
       ACCEPT_EULA: "Y"
-      SEQ_FIRSTRUN_ADMINPASSWORDHASH: ${SEQ_FIRSTRUN_ADMINPASSWORDHASH}
+      SEQ_FIRSTRUN_ADMINPASSWORD: ${SEQ_FIRSTRUN_ADMINPASSWORD:-admin}
     volumes:
       - ./volumes/seq-data:/data
     networks:
