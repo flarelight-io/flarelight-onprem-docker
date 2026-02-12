@@ -1,0 +1,269 @@
+# Production overlay — domain-based deployment with Traefik + TLS
+# Usage: docker compose -f docker-compose.yml -f docker-compose.production.yml up -d
+
+services:
+  # ===========================================
+  # REVERSE PROXY - Entry Point
+  # ===========================================
+  traefik:
+    image: traefik:v3.0
+    container_name: flarelight-traefik
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./config/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./config/traefik/dynamic:/etc/traefik/dynamic:ro
+      - traefik-certs:/letsencrypt
+    environment:
+      - TRAEFIK_CERTIFICATESRESOLVERS_letsencrypt_ACME_EMAIL=${TRAEFIK_ACME_EMAIL}
+    networks:
+      - flarelight-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.${FLARELIGHT_DOMAIN}`)"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+
+  # ===========================================
+  # INFRASTRUCTURE OVERRIDES
+  # ===========================================
+  postgres:
+    ports: !override []
+
+  activemq:
+    ports: !override []
+
+  seq:
+    ports: !override []
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.seq.rule=Host(`logs.${FLARELIGHT_DOMAIN}`)"
+      - "traefik.http.routers.seq.entrypoints=websecure"
+      - "traefik.http.routers.seq.tls.certresolver=letsencrypt"
+      - "traefik.http.services.seq.loadbalancer.server.port=80"
+
+  # ===========================================
+  # IDENTITY & ACCESS MANAGEMENT
+  # ===========================================
+  keycloak:
+    ports: !override []
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: ${POSTGRES_USER}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+      KC_HOSTNAME: auth.${FLARELIGHT_DOMAIN}
+      KC_HOSTNAME_STRICT: "false"
+      KC_HOSTNAME_STRICT_HTTPS: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-microsoftClientId}
+      MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-microsoftClientSecret}
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.keycloak.rule=Host(`auth.${FLARELIGHT_DOMAIN}`)"
+      - "traefik.http.routers.keycloak.entrypoints=websecure"
+      - "traefik.http.routers.keycloak.tls.certresolver=letsencrypt"
+      - "traefik.http.services.keycloak.loadbalancer.server.port=8080"
+
+  # ===========================================
+  # APPLICATION APIs
+  # ===========================================
+  controlcentre-api:
+    ports: !override []
+    environment:
+      FLARELIGHT_JWT_ISSUER: https://auth.${FLARELIGHT_DOMAIN}/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_SYSTEM_CONTROL_URI_TYPE: local
+      FLARELIGHT_SA_CACHE_ENABLED: "false"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.controlcentre-api.rule=Host(`api.${FLARELIGHT_DOMAIN}`) && PathPrefix(`/controlcentre`)"
+      - "traefik.http.routers.controlcentre-api.entrypoints=websecure"
+      - "traefik.http.routers.controlcentre-api.tls.certresolver=letsencrypt"
+      - "traefik.http.services.controlcentre-api.loadbalancer.server.port=8080"
+      - "traefik.http.routers.controlcentre-api.middlewares=controlcentre-stripprefix"
+      - "traefik.http.middlewares.controlcentre-stripprefix.stripprefix.prefixes=/controlcentre"
+
+  subscription-api:
+    ports: !override []
+    environment:
+      FLARELIGHT_JWT_ISSUER: https://auth.${FLARELIGHT_DOMAIN}/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_SCHEDULER_DB_TYPE: postgres
+      FLARELIGHT_SCHEDULER_DB_CONNECTION_STRING: Host=postgres;Database=schedulerdb;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_API_URL: https://api.${FLARELIGHT_DOMAIN}
+      FLARELIGHT_UPLOAD_PATH: /app/uploads
+      FLARELIGHT_CLAMAV_HOST: clamav
+      FLARELIGHT_CLAMAV_PORT: "3310"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_SYSTEM_CONTROL_URI_TYPE: local
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+      FLARELIGHT_SA_REPORT_GENERATOR_URL: http://subscription-reportgen:8080
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.subscription-api.rule=Host(`api.${FLARELIGHT_DOMAIN}`) && !PathPrefix(`/controlcentre`)"
+      - "traefik.http.routers.subscription-api.entrypoints=websecure"
+      - "traefik.http.routers.subscription-api.tls.certresolver=letsencrypt"
+      - "traefik.http.services.subscription-api.loadbalancer.server.port=8080"
+
+  subscription-background:
+    environment:
+      FLARELIGHT_JWT_ISSUER: https://auth.${FLARELIGHT_DOMAIN}/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_SCHEDULER_DB_TYPE: postgres
+      FLARELIGHT_SCHEDULER_DB_CONNECTION_STRING: Host=postgres;Database=schedulerdb;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_UPLOAD_PATH: /app/uploads
+      FLARELIGHT_CLAMAV_HOST: clamav
+      FLARELIGHT_CLAMAV_PORT: "3310"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_DATA_QUEUE: flarelight-data
+      FLARELIGHT_AUTOMATION_QUEUE: flarelight-automation
+      FLARELIGHT_PLATFORM_QUEUE: flarelight-platform
+      FLARELIGHT_EMAIL_QUEUE: flarelight-email
+      FLARELIGHT_AUTOMATION_KEEPLAST: "30"
+      FLARELIGHT_EMAIL_PROVIDER: ${FLARELIGHT_EMAIL_PROVIDER}
+      FLARELIGHT_EMAIL_SMTP_HOST: ${FLARELIGHT_EMAIL_SMTP_HOST}
+      FLARELIGHT_EMAIL_SMTP_PORT: ${FLARELIGHT_EMAIL_SMTP_PORT}
+      FLARELIGHT_EMAIL_SMTP_USER: ${FLARELIGHT_EMAIL_SMTP_USER}
+      FLARELIGHT_EMAIL_SMTP_PASSWORD: ${FLARELIGHT_EMAIL_SMTP_PASSWORD}
+      FLARELIGHT_EMAIL_SENDER: ${FLARELIGHT_EMAIL_SENDER}
+      FLARELIGHT_KEYCLOAK_BASE_URL: http://keycloak:8080/auth
+      FLARELIGHT_KEYCLOAK_MASTER_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
+      FLARELIGHT_KEYCLOAK_MASTER_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+      FLARELIGHT_KEYCLOAK_APP_REALM: app
+      FLARELIGHT_SYSTEM_CONTROL_URI_TYPE: local
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+      FLARELIGHT_SA_REPORT_GENERATOR_URL: http://subscription-reportgen:8080
+
+  subscription-reportgen:
+    ports: !override []
+    environment:
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_JWT_ISSUER: https://auth.${FLARELIGHT_DOMAIN}/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_LOG_LEVEL: Information
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+
+  subscription-integration:
+    ports: !override []
+    environment:
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_API_URL: https://api.${FLARELIGHT_DOMAIN}
+      FLARELIGHT_UPLOAD_PATH: /app/uploads
+      FLARELIGHT_CLAMAV_HOST: clamav
+      FLARELIGHT_CLAMAV_PORT: "3310"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_SYSTEM_CONTROL_URI_TYPE: local
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+
+  # ===========================================
+  # APPLICATION UIs
+  # ===========================================
+  controlcentre-ui:
+    ports: !override []
+    environment:
+      KEYCLOAK_ID: flarelightapp
+      KEYCLOAK_SECRET: ${KEYCLOAK_CLIENT_SECRET}
+      KEYCLOAK_ISSUER: https://auth.${FLARELIGHT_DOMAIN}/auth/realms/app
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      NEXTAUTH_URL: https://admin.${FLARELIGHT_DOMAIN}
+      FLARELIGHT_ACCOUNT_URL: https://auth.${FLARELIGHT_DOMAIN}/auth/realms/app/account
+      FLARELIGHT_COMMAND_URL: https://api.${FLARELIGHT_DOMAIN}/controlcentre
+      FLARELIGHT_QUERY_URL: https://api.${FLARELIGHT_DOMAIN}/controlcentre
+      FLARELIGHT_APP_URL: https://app.${FLARELIGHT_DOMAIN}
+      FLARELIGHT_PAYPAL_ENABLED: "false"
+      FLARELIGHT_STRIPE_ENABLED: "false"
+      FLARELIGHT_REGIONS_ENABLED: "false"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.controlcentre-ui.rule=Host(`admin.${FLARELIGHT_DOMAIN}`)"
+      - "traefik.http.routers.controlcentre-ui.entrypoints=websecure"
+      - "traefik.http.routers.controlcentre-ui.tls.certresolver=letsencrypt"
+      - "traefik.http.services.controlcentre-ui.loadbalancer.server.port=3000"
+
+  subscription-ui:
+    ports: !override []
+    environment:
+      KEYCLOAK_ID: flarelightapp
+      KEYCLOAK_SECRET: ${KEYCLOAK_CLIENT_SECRET}
+      KEYCLOAK_ISSUER: https://auth.${FLARELIGHT_DOMAIN}/auth/realms/app
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      NEXTAUTH_URL: https://app.${FLARELIGHT_DOMAIN}
+      FLARELIGHT_GENERAL_COMMAND_URL: https://api.${FLARELIGHT_DOMAIN}/General/Command
+      FLARELIGHT_GENERAL_QUERY_URL: https://api.${FLARELIGHT_DOMAIN}/General/Query
+      FLARELIGHT_DATA_COMMAND_URL: https://api.${FLARELIGHT_DOMAIN}/Data/Command
+      FLARELIGHT_DATA_QUERY_URL: https://api.${FLARELIGHT_DOMAIN}/Data/Query
+      FLARELIGHT_REPORTING_COMMAND_URL: https://api.${FLARELIGHT_DOMAIN}/Report/Command
+      FLARELIGHT_REPORTING_QUERY_URL: https://api.${FLARELIGHT_DOMAIN}/Report/Query
+      FLARELIGHT_AUTOMATION_COMMAND_URL: https://api.${FLARELIGHT_DOMAIN}/Automation/Command
+      FLARELIGHT_AUTOMATION_QUERY_URL: https://api.${FLARELIGHT_DOMAIN}/Automation/Query
+      FLARELIGHT_ANALYSIS_COMMAND_URL: https://api.${FLARELIGHT_DOMAIN}/Analysis/Command
+      FLARELIGHT_ANALYSIS_QUERY_URL: https://api.${FLARELIGHT_DOMAIN}/Analysis/Query
+      FLARELIGHT_CONTROL_CENTRE_URL: https://admin.${FLARELIGHT_DOMAIN}
+      FLARELIGHT_APP_ROUTING: path
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_DOC_PORTAL: https://docs.flarelight.cloud
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.subscription-ui.rule=Host(`app.${FLARELIGHT_DOMAIN}`)"
+      - "traefik.http.routers.subscription-ui.entrypoints=websecure"
+      - "traefik.http.routers.subscription-ui.tls.certresolver=letsencrypt"
+      - "traefik.http.services.subscription-ui.loadbalancer.server.port=3000"
+
+volumes:
+  traefik-certs:

@@ -1,0 +1,24 @@
+# Runtime volumes - created at startup
+volumes/
+
+# Environment files with secrets
+.env
+*.env.local
+
+# SSL certificates
+*.pem
+*.key
+*.crt
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo

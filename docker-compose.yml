@@ -1,0 +1,404 @@
+services:
+  # ===========================================
+  # INFRASTRUCTURE SERVICES
+  # ===========================================
+  postgres:
+    image: postgres:16
+    container_name: flarelight-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_MULTIPLE_DATABASES: controlcentre,schedulerdb,keycloak
+    volumes:
+      - ./volumes/postgres-data:/var/lib/postgresql/data
+      - ./config/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    networks:
+      - flarelight-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  activemq:
+    image: apache/activemq-artemis:latest
+    container_name: flarelight-activemq
+    restart: unless-stopped
+    ports:
+      - "61616:61616"
+      - "8161:8161"
+    environment:
+      ARTEMIS_USER: ${ACTIVEMQ_USER}
+      ARTEMIS_PASSWORD: ${ACTIVEMQ_PASSWORD}
+    volumes:
+      - ./volumes/activemq-data:/var/lib/artemis-instance
+    networks:
+      - flarelight-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8161/console"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  seq:
+    image: datalust/seq:latest
+    container_name: flarelight-seq
+    restart: unless-stopped
+    ports:
+      - "5341:5341"
+      - "8082:80"
+    environment:
+      ACCEPT_EULA: "Y"
+      SEQ_FIRSTRUN_ADMINPASSWORDHASH: ${SEQ_FIRSTRUN_ADMINPASSWORDHASH}
+    volumes:
+      - ./volumes/seq-data:/data
+    networks:
+      - flarelight-network
+
+  clamav:
+    image: flarelightio.azurecr.io/flarelight/clamav:latest
+    container_name: flarelight-clamav
+    restart: unless-stopped
+    volumes:
+      - ./volumes/clamav-data:/var/lib/clamav
+    networks:
+      - flarelight-network
+    healthcheck:
+      test: ["CMD", "clamdscan", "--ping", "3"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  # ===========================================
+  # IDENTITY & ACCESS MANAGEMENT
+  # ===========================================
+  keycloak:
+    image: flarelightio.azurecr.io/flarelight/keycloak:latest
+    container_name: flarelight-keycloak
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: ${POSTGRES_USER}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+      KC_HOSTNAME: localhost
+      KC_HOSTNAME_PORT: "8081"
+      KC_HOSTNAME_STRICT: "true"
+      KC_HOSTNAME_STRICT_HTTPS: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-microsoftClientId}
+      MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-microsoftClientSecret}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - flarelight-network
+
+  # ===========================================
+  # APPLICATION APIs
+  # ===========================================
+  controlcentre-api:
+    image: flarelightio.azurecr.io/flarelight/controlcentre-api:latest
+    container_name: flarelight-controlcentre-api
+    restart: unless-stopped
+    ports:
+      - "5000:8080"
+    environment:
+      FLARELIGHT_JWT_ISSUER: http://localhost:8081/auth/realms/app
+      FLARELIGHT_JWT_METADATA_ADDRESS: http://keycloak:8080/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_SA_CACHE_ENABLED: "false"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+      FLARELIGHT_LOG_LEVEL: Information
+    depends_on:
+      postgres:
+        condition: service_healthy
+      activemq:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    networks:
+      - flarelight-network
+
+  subscription-api:
+    image: flarelightio.azurecr.io/flarelight/subscription-api:latest
+    container_name: flarelight-subscription-api
+    restart: unless-stopped
+    ports:
+      - "5001:8080"
+    environment:
+      FLARELIGHT_JWT_ISSUER: http://localhost:8081/auth/realms/app
+      FLARELIGHT_JWT_METADATA_ADDRESS: http://keycloak:8080/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_SCHEDULER_DB_TYPE: postgres
+      FLARELIGHT_SCHEDULER_DB_CONNECTION_STRING: Host=postgres;Database=schedulerdb;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_API_URL: http://localhost:5001
+      FLARELIGHT_UPLOAD_PATH: /app/uploads
+      FLARELIGHT_CLAMAV_HOST: clamav
+      FLARELIGHT_CLAMAV_PORT: "3310"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+      FLARELIGHT_SA_REPORT_GENERATOR_URL: http://subscription-reportgen:8080
+      FLARELIGHT_LOG_LEVEL: Information
+    volumes:
+      - ./volumes/uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      activemq:
+        condition: service_healthy
+      clamav:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    networks:
+      - flarelight-network
+
+  subscription-background:
+    image: flarelightio.azurecr.io/flarelight/subscription-background:latest
+    container_name: flarelight-subscription-background
+    restart: unless-stopped
+    environment:
+      FLARELIGHT_JWT_ISSUER: http://localhost:8081/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_SCHEDULER_DB_TYPE: postgres
+      FLARELIGHT_SCHEDULER_DB_CONNECTION_STRING: Host=postgres;Database=schedulerdb;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_UPLOAD_PATH: /app/uploads
+      FLARELIGHT_CLAMAV_HOST: clamav
+      FLARELIGHT_CLAMAV_PORT: "3310"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_DATA_QUEUE: flarelight-data
+      FLARELIGHT_AUTOMATION_QUEUE: flarelight-automation
+      FLARELIGHT_PLATFORM_QUEUE: flarelight-platform
+      FLARELIGHT_EMAIL_QUEUE: flarelight-email
+      FLARELIGHT_AUTOMATION_KEEPLAST: "30"
+      FLARELIGHT_EMAIL_PROVIDER: ${FLARELIGHT_EMAIL_PROVIDER}
+      FLARELIGHT_EMAIL_SMTP_HOST: ${FLARELIGHT_EMAIL_SMTP_HOST}
+      FLARELIGHT_EMAIL_SMTP_PORT: ${FLARELIGHT_EMAIL_SMTP_PORT}
+      FLARELIGHT_EMAIL_SMTP_USER: ${FLARELIGHT_EMAIL_SMTP_USER}
+      FLARELIGHT_EMAIL_SMTP_PASSWORD: ${FLARELIGHT_EMAIL_SMTP_PASSWORD}
+      FLARELIGHT_EMAIL_SENDER: ${FLARELIGHT_EMAIL_SENDER}
+      FLARELIGHT_KEYCLOAK_BASE_URL: http://keycloak:8080/auth
+      FLARELIGHT_KEYCLOAK_MASTER_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
+      FLARELIGHT_KEYCLOAK_MASTER_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+      FLARELIGHT_KEYCLOAK_APP_REALM: app
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+      FLARELIGHT_SA_REPORT_GENERATOR_URL: http://subscription-reportgen:8080
+      FLARELIGHT_LOG_LEVEL: Information
+    volumes:
+      - ./volumes/uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      activemq:
+        condition: service_healthy
+      clamav:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    networks:
+      - flarelight-network
+
+  subscription-scheduler:
+    image: flarelightio.azurecr.io/flarelight/subscription-scheduler:latest
+    container_name: flarelight-subscription-scheduler
+    restart: unless-stopped
+    environment:
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_SCHEDULER_DB_TYPE: postgres
+      FLARELIGHT_SCHEDULER_DB_CONNECTION_STRING: Host=postgres;Database=schedulerdb;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_DATA_QUEUE: flarelight-data
+      FLARELIGHT_AUTOMATION_QUEUE: flarelight-automation
+      FLARELIGHT_PLATFORM_QUEUE: flarelight-platform
+      FLARELIGHT_EMAIL_QUEUE: flarelight-email
+      FLARELIGHT_EMAIL_PROVIDER: ${FLARELIGHT_EMAIL_PROVIDER}
+      FLARELIGHT_EMAIL_SMTP_HOST: ${FLARELIGHT_EMAIL_SMTP_HOST}
+      FLARELIGHT_EMAIL_SMTP_PORT: ${FLARELIGHT_EMAIL_SMTP_PORT}
+      FLARELIGHT_EMAIL_SMTP_USER: ${FLARELIGHT_EMAIL_SMTP_USER}
+      FLARELIGHT_EMAIL_SMTP_PASSWORD: ${FLARELIGHT_EMAIL_SMTP_PASSWORD}
+      FLARELIGHT_EMAIL_SENDER: ${FLARELIGHT_EMAIL_SENDER}
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+      FLARELIGHT_LOG_LEVEL: Information
+    depends_on:
+      postgres:
+        condition: service_healthy
+      activemq:
+        condition: service_healthy
+    networks:
+      - flarelight-network
+
+  subscription-reportgen:
+    image: flarelightio.azurecr.io/flarelight/subscription-reportgenerator:latest
+    container_name: flarelight-subscription-reportgen
+    restart: unless-stopped
+    ports:
+      - "5002:8080"
+    environment:
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_JWT_ISSUER: http://localhost:8081/auth/realms/app
+      FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_LOG_LEVEL: Information
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - flarelight-network
+
+  subscription-integration:
+    image: flarelightio.azurecr.io/flarelight/subscription-integration:latest
+    container_name: flarelight-subscription-integration
+    restart: unless-stopped
+    ports:
+      - "5003:8080"
+    environment:
+      FLARELIGHT_SA_DATABASE_TYPE: postgres
+      FLARELIGHT_SA_DATABASE_CONNECTION_STRING: Host=postgres;Database={{databaseName}};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_CC_DATABASE_TYPE: postgres
+      FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      FLARELIGHT_LICENCE: ${FLARELIGHT_LICENCE}
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_API_URL: http://localhost:5001
+      FLARELIGHT_UPLOAD_PATH: /app/uploads
+      FLARELIGHT_CLAMAV_HOST: clamav
+      FLARELIGHT_CLAMAV_PORT: "3310"
+      FLARELIGHT_QUEUE_PROVIDER: activemq
+      FLARELIGHT_ACTIVEMQ_HOST: activemq
+      FLARELIGHT_ACTIVEMQ_PORT: "61616"
+      FLARELIGHT_ACTIVEMQ_USER: ${ACTIVEMQ_USER}
+      FLARELIGHT_ACTIVEMQ_PASSWORD: ${ACTIVEMQ_PASSWORD}
+      FLARELIGHT_LOG_TYPE: Seq
+      FLARELIGHT_LOG_SEQ_URL: http://seq:5341
+      FLARELIGHT_LOG_LEVEL: Information
+    volumes:
+      - ./volumes/uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      activemq:
+        condition: service_healthy
+      clamav:
+        condition: service_healthy
+    networks:
+      - flarelight-network
+
+  # ===========================================
+  # APPLICATION UIs (Next.js Standalone)
+  # ===========================================
+  controlcentre-ui:
+    image: flarelightio.azurecr.io/flarelight/controlcentre-ui:latest
+    container_name: flarelight-controlcentre-ui
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    extra_hosts:
+      - "localhost:host-gateway"
+    environment:
+      PORT: "4000"
+      KEYCLOAK_ID: flarelightapp
+      NEXTAUTH_SECRET: ${KEYCLOAK_CLIENT_SECRET}
+      KEYCLOAK_ISSUER: http://localhost:8081/auth/realms/app
+      NEXTAUTH_URL: http://localhost:4000
+      FLARELIGHT_ACCOUNT_URL: http://localhost:8081/auth/realms/app/account
+      FLARELIGHT_COMMAND_URL: http://localhost:5000/command
+      FLARELIGHT_QUERY_URL: http://localhost:5000/query
+      FLARELIGHT_APP_URL: http://localhost:6100/{domainName}
+    depends_on:
+      - keycloak
+      - controlcentre-api
+    networks:
+      - flarelight-network
+
+  subscription-ui:
+    image: flarelightio.azurecr.io/flarelight/subscription-ui:latest
+    container_name: flarelight-subscription-ui
+    restart: unless-stopped
+    ports:
+      - "6100:6100"
+    extra_hosts:
+      - "localhost:host-gateway"
+    environment:
+      PORT: "6100"
+      KEYCLOAK_ID: flarelightapp
+      KEYCLOAK_ISSUER: http://localhost:8081/auth/realms/app
+      NEXTAUTH_SECRET: ${KEYCLOAK_CLIENT_SECRET}
+      NEXTAUTH_URL: http://localhost:6100
+      FLARELIGHT_GENERAL_COMMAND_URL: http://localhost:5001/General/Command
+      FLARELIGHT_GENERAL_QUERY_URL: http://localhost:5001/General/Query
+      FLARELIGHT_DATA_COMMAND_URL: http://localhost:5001/Data/Command
+      FLARELIGHT_DATA_QUERY_URL: http://localhost:5001/Data/Query
+      FLARELIGHT_REPORTING_COMMAND_URL: http://localhost:5001/Report/Command
+      FLARELIGHT_REPORTING_QUERY_URL: http://localhost:5001/Report/Query
+      FLARELIGHT_AUTOMATION_COMMAND_URL: http://localhost:5001/Automation/Command
+      FLARELIGHT_AUTOMATION_QUERY_URL: http://localhost:5001/Automation/Query
+      FLARELIGHT_ANALYSIS_COMMAND_URL: http://localhost:5001/Analysis/Command
+      FLARELIGHT_ANALYSIS_QUERY_URL: http://localhost:5001/Analysis/Query
+      FLARELIGHT_CONTROL_CENTRE_URL: http://localhost:4000
+      FLARELIGHT_APP_ROUTING: path
+      FLARELIGHT_HOSTING: OnPremise
+      FLARELIGHT_DOC_PORTAL: https://docs.flarelight.cloud
+    depends_on:
+      - keycloak
+      - subscription-api
+    networks:
+      - flarelight-network
+
+networks:
+  flarelight-network:
+    driver: bridge
