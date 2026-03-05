@@ -225,6 +225,7 @@ services:
       FLARELIGHT_LOG_TYPE: Seq
       FLARELIGHT_LOG_SEQ_URL: http://seq:5341
       FLARELIGHT_SA_REPORT_GENERATOR_URL: http://subscription-reportgen:8080
+      FLARELIGHT_SA_REPORT_GENERATOR_API_KEY: ${FLARELIGHT_SA_REPORT_GENERATOR_API_KEY}
       FLARELIGHT_LOG_LEVEL: Information
     volumes:
       - ./volumes/uploads:/app/uploads
@@ -292,6 +293,7 @@ services:
       FLARELIGHT_CC_DATABASE_CONNECTION_STRING: Host=postgres;Database=controlcentre;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
       FLARELIGHT_JWT_ISSUER: http://localhost:8081/auth/realms/app
       FLARELIGHT_JWT_AUDIENCE: flarelightapp
+      FLARELIGHT_SA_REPORT_GENERATOR_API_KEY: ${FLARELIGHT_SA_REPORT_GENERATOR_API_KEY}
       FLARELIGHT_LOG_LEVEL: Information
       FLARELIGHT_LOG_TYPE: Seq
       FLARELIGHT_LOG_SEQ_URL: http://seq:5341
